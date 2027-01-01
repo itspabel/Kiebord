@@ -53,6 +53,12 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.ui.text.style.TextOverflow
 import com.codepotro.borno.feature.ime.ui.onehanded.OneHandedSideBar
+import com.codepotro.borno.feature.ime.ui.buddy.BuddyMood
+import com.codepotro.borno.feature.ime.ui.buddy.TypingBuddyTracker
+import com.codepotro.borno.feature.ime.ui.buddy.TypingBuddyView
+import com.codepotro.borno.feature.ime.ui.buddy.BuddyReaction
+import com.codepotro.borno.feature.ime.ui.buddy.TypingBuddyReactions
+import androidx.compose.animation.core.animateIntOffsetAsState
 import com.codepotro.borno.feature.ime.ui.floating.FloatingCornerResizers
 import com.codepotro.borno.feature.ime.ui.floating.FloatingLandingHintRect
 import com.codepotro.borno.feature.ime.ui.floating.FloatingMoveHandleBar
@@ -497,7 +503,27 @@ fun KeyboardRootView(
     var isEmojiSearchOpen by remember { mutableStateOf(false) }
     var emojiSearchQuery by remember { mutableStateOf("") }
 
+    // Typing Buddy: the cat that lives on the keyboard and reacts to typing.
+    // Mood/speed logic is in ui/buddy/TypingBuddyState.kt; drawing in
+    // ui/buddy/TypingBuddyView.kt. The overlay is added near the end of this
+    // composable, above the keys, with no pointer input of its own.
+    val buddyTracker = remember { TypingBuddyTracker() }
+    var buddyMood by remember { mutableStateOf(BuddyMood.IDLE) }
+    var buddyLastTappedKey by remember { mutableStateOf<KeyDef?>(null) }
+    var buddyTapCount by remember { mutableIntStateOf(0) }
+    var buddyKeyCenterInRoot by remember { mutableStateOf<Offset?>(null) }
+    var buddyReaction by remember { mutableStateOf(BuddyReaction.NONE) }
+    var buddyAnchorCenterInRoot by remember { mutableStateOf<Offset?>(null) }
+    var buddyPawRetracted by remember { mutableStateOf(true) }
+
     val handleKeyTapUnified: (KeyDef) -> Unit = { key ->
+        buddyReaction = TypingBuddyReactions.reactionFor(
+            keyTypeName = key.type.name,
+            wasSleeping = buddyMood == BuddyMood.SLEEPING
+        )
+        buddyMood = buddyTracker.onKeyTap(SystemClock.uptimeMillis())
+        buddyLastTappedKey = key
+        buddyTapCount++
         if (gestureTrail.isNotEmpty() || fadingTrail.isNotEmpty() || liveGestureCandidate != null) {
             livePredictJob?.cancel()
             livePredictJob = null
@@ -865,6 +891,81 @@ fun KeyboardRootView(
             allRows
         }
         Pair(finalRows, numberRow.size + extraRowsToRender.size)
+    }
+
+    // Typing Buddy: find where the last tapped key sits, so the cat can hop
+    // over it and point at it. Uses the same cell coordinates map as the
+    // proximity tap fallback and gesture centroids.
+    LaunchedEffect(buddyTapCount, keyboardRows) {
+        val rCoords = rootCoordinates ?: return@LaunchedEffect
+        if (!rCoords.isAttached) return@LaunchedEffect
+        // Anchor: the cat sits on one specific key (the "o" key, second
+        // from the right on the top letter row, as in the reference) and
+        // clicks other keys by stretching its paw out from there. Layouts
+        // without an "o" key use the same position on the top row.
+        val anchorRowIndex = coreRowStartIndex.coerceIn(0, keyboardRows.lastIndex)
+        val anchorRow = keyboardRows.getOrNull(anchorRowIndex)
+        if (anchorRow != null && anchorRow.keys.isNotEmpty()) {
+            val oKeyIndex = anchorRow.keys.indexOfFirst { it.label == "o" }
+            val anchorKeyIndex = if (oKeyIndex >= 0) {
+                oKeyIndex
+            } else {
+                (anchorRow.keys.size - 2).coerceAtLeast(0)
+            }
+            val anchorCoords = cellCoordinatesMap.get((anchorRowIndex shl 16) or (anchorKeyIndex and 0xFFFF))
+            if (anchorCoords != null && anchorCoords.isAttached) {
+                val anchorTopLeft = rCoords.localPositionOf(anchorCoords, Offset.Zero)
+                buddyAnchorCenterInRoot = Offset(
+                    anchorTopLeft.x + anchorCoords.size.width / 2f,
+                    anchorTopLeft.y + anchorCoords.size.height / 2f
+                )
+            }
+        }
+        val tapped = buddyLastTappedKey ?: return@LaunchedEffect
+        var found: Offset? = null
+        for (r in keyboardRows.indices) {
+            val row = keyboardRows[r]
+            for (c in row.keys.indices) {
+                val candidate = row.keys[c]
+                val sameKey = candidate.type == tapped.type &&
+                    candidate.label == tapped.label &&
+                    candidate.icon == tapped.icon
+                if (!sameKey) continue
+                val coords = cellCoordinatesMap.get((r shl 16) or (c and 0xFFFF))
+                if (coords != null && coords.isAttached) {
+                    val topLeft = rCoords.localPositionOf(coords, Offset.Zero)
+                    found = Offset(
+                        topLeft.x + coords.size.width / 2f,
+                        topLeft.y + coords.size.height / 2f
+                    )
+                }
+                break
+            }
+            if (found != null) break
+        }
+        if (found != null) {
+            buddyKeyCenterInRoot = found
+        }
+    }
+
+    // Typing Buddy: one-shot reactions (heart / dizzy / yay / startled)
+    // fade back to the plain mood after a short moment.
+    LaunchedEffect(buddyTapCount) {
+        if (buddyReaction != BuddyReaction.NONE) {
+            delay(950L)
+            buddyReaction = BuddyReaction.NONE
+        }
+    }
+
+    // Typing Buddy: idle / sleep transitions while the user is not typing.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(600L)
+            val moodNow = buddyTracker.moodAt(SystemClock.uptimeMillis())
+            if (moodNow != buddyMood) {
+                buddyMood = moodNow
+            }
+        }
     }
 
     val isQwertyBasedLayout = displayLayout.isQwertyBased()
@@ -2674,6 +2775,177 @@ fun KeyboardRootView(
                     Column(modifier = Modifier.fillMaxWidth()) {
                         KeyboardInnerContent()
                     }
+                }
+
+                // Typing Buddy overlay, matched to the reference video:
+                // the cat sits in the toolbar strip above the "o" key,
+                // paw tips dangling over its top edge. BOTH paws are
+                // interactive: the paw on the tapped key's side reaches
+                // out and clicks it, the other stays dangling. Arms are
+                // two-bone chains with a real elbow solved by inverse
+                // kinematics (approach studied from DeskFur, MIT), so
+                // near keys get a bent arm and far keys a straight one,
+                // with constant thickness in every pose. The body never
+                // hops or leans. Decorative only, no pointer input.
+                if (isInteractive) {
+                    val buddyCatWidthPx = with(density) { 46.dp.toPx() }
+                    val buddyCatHeightPx = with(density) { 44.dp.toPx() }
+                    val buddyHeadroomPx = with(density) { popupHeadroomDp.toPx() }
+                    val buddyAnchor = buddyAnchorCenterInRoot
+                    val buddyAnchorX = if (buddyAnchor != null) {
+                        (buddyAnchor.x - buddyCatWidthPx / 2f)
+                            .coerceIn(0f, (rootWidthPx - buddyCatWidthPx).coerceAtLeast(0f))
+                    } else {
+                        (rootWidthPx * 0.85f - buddyCatWidthPx / 2f).coerceAtLeast(0f)
+                    }
+                    val buddyAnchorY = if (buddyAnchor != null) {
+                        (buddyAnchor.y - buddyHeadroomPx - buddyCatHeightPx -
+                            with(density) { 19.dp.toPx() })
+                            .coerceAtLeast(0f)
+                    } else {
+                        0f
+                    }
+                    LaunchedEffect(buddyTapCount) {
+                        if (buddyTapCount > 0) {
+                            buddyPawRetracted = false
+                            kotlinx.coroutines.delay(520L)
+                            buddyPawRetracted = true
+                        }
+                    }
+                    val buddyCatCenterX = buddyAnchorX + buddyCatWidthPx / 2f
+                    val buddyLeftShoulder = Offset(
+                        buddyAnchorX + buddyCatWidthPx * 0.30f,
+                        buddyAnchorY + buddyCatHeightPx * 0.82f
+                    )
+                    val buddyRightShoulder = Offset(
+                        buddyAnchorX + buddyCatWidthPx * 0.70f,
+                        buddyAnchorY + buddyCatHeightPx * 0.82f
+                    )
+                    val buddyLeftDangle = Offset(
+                        buddyAnchorX + buddyCatWidthPx * 0.285f,
+                        buddyAnchorY + buddyCatHeightPx * 0.99f
+                    )
+                    val buddyRightDangle = Offset(
+                        buddyAnchorX + buddyCatWidthPx * 0.715f,
+                        buddyAnchorY + buddyCatHeightPx * 0.99f
+                    )
+                    val buddyPawTargetRaw = buddyKeyCenterInRoot
+                    val buddyKeyCenter = if (buddyPawTargetRaw != null) {
+                        Offset(buddyPawTargetRaw.x, buddyPawTargetRaw.y - buddyHeadroomPx)
+                    } else {
+                        null
+                    }
+                    val buddyUseRightPaw = buddyKeyCenter != null &&
+                        buddyKeyCenter.x > buddyCatCenterX
+                    val buddyLeftTarget = if (!buddyPawRetracted && !buddyUseRightPaw && buddyKeyCenter != null) {
+                        buddyKeyCenter
+                    } else {
+                        buddyLeftDangle
+                    }
+                    val buddyRightTarget = if (!buddyPawRetracted && buddyUseRightPaw && buddyKeyCenter != null) {
+                        buddyKeyCenter
+                    } else {
+                        buddyRightDangle
+                    }
+                    val buddyPawSpring = androidx.compose.animation.core.spring<Offset>(
+                        dampingRatio = 0.72f,
+                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                    )
+                    val buddyLeftPaw by androidx.compose.animation.core.animateOffsetAsState(
+                        targetValue = buddyLeftTarget,
+                        animationSpec = buddyPawSpring,
+                        label = "typingBuddyLeftPaw"
+                    )
+                    val buddyRightPaw by androidx.compose.animation.core.animateOffsetAsState(
+                        targetValue = buddyRightTarget,
+                        animationSpec = buddyPawSpring,
+                        label = "typingBuddyRightPaw"
+                    )
+                    val buddyPawPressScale by animateFloatAsState(
+                        targetValue = if (buddyPawRetracted) 1f else 1.35f,
+                        animationSpec = androidx.compose.animation.core.spring(
+                            dampingRatio = 0.45f,
+                            stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+                        ),
+                        label = "typingBuddyPawPress"
+                    )
+                    val buddyActiveShoulder = if (buddyUseRightPaw) buddyRightShoulder else buddyLeftShoulder
+                    val buddyReachPx = if (buddyKeyCenter != null) {
+                        (buddyKeyCenter - buddyActiveShoulder).getDistance()
+                    } else {
+                        0f
+                    }
+                    val buddyFarReach = buddyReachPx > with(density) { 130.dp.toPx() }
+                    val buddyPupilDirection = if (buddyKeyCenter != null && buddyReachPx > 1f) {
+                        (buddyKeyCenter - buddyActiveShoulder) / buddyReachPx
+                    } else {
+                        Offset.Zero
+                    }
+                    androidx.compose.foundation.Canvas(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .zIndex(89f)
+                    ) {
+                        // Two-bone IK arm: shoulder -> elbow -> paw.
+                        // Bones scale together when the key is far, so a
+                        // sliver of elbow bend always stays and thickness
+                        // never changes with stretch.
+                        fun drawArm(shoulder: Offset, paw: Offset, elbowSide: Float, pressScale: Float) {
+                            val toPaw = paw - shoulder
+                            val dist = toPaw.getDistance().coerceAtLeast(1f)
+                            val dir = toPaw / dist
+                            val bone = (dist / 0.97f) / 2f
+                            val cosA = ((bone * bone + dist * dist - bone * bone) /
+                                (2f * bone * dist)).coerceIn(-1f, 1f)
+                            val sinA = kotlin.math.sqrt(1f - cosA * cosA)
+                            val perp = Offset(-dir.y, dir.x) * elbowSide
+                            val elbow = shoulder + dir * (bone * cosA) + perp * (bone * sinA)
+                            val armPath = androidx.compose.ui.graphics.Path().apply {
+                                moveTo(shoulder.x, shoulder.y)
+                                quadraticBezierTo(
+                                    (shoulder.x + elbow.x) / 2f, (shoulder.y + elbow.y) / 2f,
+                                    elbow.x, elbow.y
+                                )
+                                quadraticBezierTo(
+                                    (elbow.x + paw.x) / 2f, (elbow.y + paw.y) / 2f,
+                                    paw.x, paw.y
+                                )
+                            }
+                            drawPath(
+                                path = armPath,
+                                color = Color(0xFF17171C),
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                    width = with(density) { 7.dp.toPx() },
+                                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                    join = androidx.compose.ui.graphics.StrokeJoin.Round
+                                )
+                            )
+                            drawCircle(
+                                color = Color(0xFF17171C),
+                                radius = with(density) { 5.dp.toPx() } * pressScale,
+                                center = paw
+                            )
+                        }
+                        drawArm(
+                            buddyLeftShoulder, buddyLeftPaw, elbowSide = -1f,
+                            pressScale = if (!buddyUseRightPaw) buddyPawPressScale else 1f
+                        )
+                        drawArm(
+                            buddyRightShoulder, buddyRightPaw, elbowSide = 1f,
+                            pressScale = if (buddyUseRightPaw) buddyPawPressScale else 1f
+                        )
+                    }
+                    TypingBuddyView(
+                        mood = buddyMood,
+                        reaction = buddyReaction,
+                        pupilDirection = buddyPupilDirection,
+                        showSweat = buddyFarReach,
+                        isReaching = !buddyPawRetracted,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .offset { IntOffset(buddyAnchorX.toInt(), buddyAnchorY.toInt()) }
+                            .zIndex(90f)
+                    )
                 }
 
                 if (moreKeysOverlayAlpha > 0.005f) {

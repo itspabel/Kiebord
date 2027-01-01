@@ -169,6 +169,7 @@ object PredefinedLayouts {
             ),
             KeyRow(
                 keys = listOf(
+                    KeyDef("Tab", commitText = "\t"),
                     KeyDef("£"),
                     KeyDef("¢"),
                     KeyDef("€"),
@@ -178,9 +179,7 @@ object PredefinedLayouts {
                     KeyDef("=", moreKeys = listOf("=", "≠", "≈", "∞")),
                     KeyDef("{"),
                     KeyDef("}")
-                ),
-                startPaddingWeight = 0.5f,
-                endPaddingWeight = 0.5f
+                )
             ),
             KeyRow(
                 listOf(

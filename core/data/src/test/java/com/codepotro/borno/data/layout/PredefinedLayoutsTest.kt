@@ -304,7 +304,12 @@ class PredefinedLayoutsTest {
         assertEquals(4, standard.rows.size)
         assertEquals("~", standard.rows[0].keys[0].label)
         assertEquals("∆", standard.rows[0].keys[9].label)
-        assertEquals("£", standard.rows[1].keys[0].label)
+        // Row 1 had one symbol fewer than the other rows; Tab fills the
+        // empty slot beside £ (Ridmik position), making it a full 10 keys.
+        assertEquals(10, standard.rows[1].keys.size)
+        assertEquals("Tab", standard.rows[1].keys[0].label)
+        assertEquals("\t", standard.rows[1].keys[0].textToCommit(com.codepotro.borno.common.model.ShiftState.UNSHIFTED))
+        assertEquals("£", standard.rows[1].keys[1].label)
         assertEquals("?123", standard.rows[2].keys[0].label)
         assertEquals("ABC", standard.rows[3].keys[0].label)
 
@@ -325,8 +330,9 @@ class PredefinedLayoutsTest {
         assertEquals("∓", extraShiftRow[7].label)
         assertEquals("½", extraShiftRow[8].label)
         assertEquals("∞", extraShiftRow[9].label)
-        // Row 2 is £, ¢...
-        assertEquals("£", withExtra.rows[2].keys[0].label)
+        // Row 2 is Tab, £, ¢... (same Tab row as without number row)
+        assertEquals("Tab", withExtra.rows[2].keys[0].label)
+        assertEquals("£", withExtra.rows[2].keys[1].label)
         // Row 3 is ?123...
         assertEquals("?123", withExtra.rows[3].keys[0].label)
         // Row 4 is ABC...
